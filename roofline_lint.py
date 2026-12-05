@@ -289,7 +289,7 @@ def analyze(model, hw, weight_b, kv_b, seq, batch, tp=1, pp=1, micro_batch=None,
         expert_reads = None
         weight_read = weights_bytes
     read_gpu = (weight_read + kv_needed) / gpus   # 每卡每步读取（理想：权重只读一次）
-    read_bytes = read_gpu * tp
+    read_bytes = read_gpu * gpus        # 每步集群总读取（权重+KV 各读一次，按 gpus 均分后再合起来）
     ai = flops_gpu / read_gpu
 
     ridge = hw["flops"] / hw["bandwidth"]
@@ -737,7 +737,17 @@ def main(argv=None):
                      "微批是并发请求的切分，切不出比总数更多的份")
 
     if args.config:
-        model = _load_hf_config(args.config)
+        try:
+            model = _load_hf_config(args.config)
+        except FileNotFoundError:
+            ap.error(f"--config 读不到文件 {args.config!r}（路径或权限）")
+        except json.JSONDecodeError as e:
+            ap.error(f"--config 不是合法 JSON：{e}（{args.config}）")
+        except KeyError as e:
+            ap.error(f"--config 缺字段 {e.args[0]!r}：HF config.json 至少要 "
+                     "hidden_size/num_hidden_layers/num_attention_heads/vocab_size")
+        except (TypeError, ValueError) as e:
+            ap.error(f"--config 字段类型不对：{e}")
         model["name"] = args.config
     else:
         if args.model not in MODEL_PRESETS:

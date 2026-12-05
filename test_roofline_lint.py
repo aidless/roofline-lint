@@ -227,6 +227,16 @@ class TestTensorParallel(unittest.TestCase):
         self.assertEqual(cm.exception.code, 2)
 
 
+    def test_read_bytes_is_the_whole_cluster_not_just_the_tp_part(self):
+        # read_bytes = 每步集群总读取（权重读一次 + KV 读一次）。曾经写成 read_gpu*tp，
+        # pp>1 时只报了 1/pp（pp=2 的 4B 配置报 6.44 GB，真值 12.88 GB）。
+        m = model("qwen3-4b")
+        for kw in ({}, {"tp": 2}, {"pp": 2}, {"tp": 2, "pp": 2}, {"tp": 4, "pp": 3}):
+            r = R.analyze(m, hw("a100-40g"), 2.0, 2.0, 4096, 8, **kw)
+            want = r["weights_bytes"] + r["kv_needed"]
+            self.assertAlmostEqual(r["read_bytes"], want, delta=want * 1e-9)
+
+
 class TestPagedKV(unittest.TestCase):
     """PagedAttention 的块粒度：KV 按整块分配，每个请求最多浪费一块。
 
@@ -424,6 +434,25 @@ class TestCLI(unittest.TestCase):
         finally:
             os.unlink(path)
         self.assertAlmostEqual(R.params_of(m) / 4.02e9, 1.0, delta=0.01)
+
+
+    def test_config_errors_are_refused_not_tracebacks(self):
+        # 与其它非法输入一致：走 argparse 的 fail-closed 路径（SystemExit 2），
+        # 而不是把 FileNotFoundError / JSONDecodeError / KeyError 的 traceback 甩给用户。
+        import tempfile, os
+        with tempfile.TemporaryDirectory() as d:
+            bad = os.path.join(d, "bad.json")
+            with open(bad, "w") as f:
+                f.write("{bad json")
+            partial = os.path.join(d, "partial.json")
+            with open(partial, "w") as f:
+                f.write('{"hidden_size": 4096}')
+            for path in (os.path.join(d, "nope.json"), bad, partial):
+                err = io.StringIO()
+                with redirect_stderr(err), self.assertRaises(SystemExit) as cm:
+                    R.main(["--config", path])
+                self.assertEqual(cm.exception.code, 2)
+                self.assertIn("--config", err.getvalue())
 
 
 class TestSelfTestItself(unittest.TestCase):
