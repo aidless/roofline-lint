@@ -308,10 +308,12 @@ def analyze(model, hw, weight_b, kv_b, seq, batch, tp=1, pp=1, micro_batch=None,
     drain_s = (mb + pp - 1) * stage_s
     tok_per_s = batch / drain_s
 
-    # PP 相对"同样的卡只做 TP 不做 PP"的有效吞吐倍数。
+    # pp_speedup 的口径：**相对 1 张卡**（不是相对同卡纯 TP）。字节口径的推导：
+    #   P·M·(w+k) / ((M+P−1)·(M·w+k))
+    # 它与 tok_per_s 自洽（tok_pp / tok_single），恰是同卡纯 TP 倍数的 1/P——
+    # 因为 TP 用 P 卡把一步摊成 1/P。报告里两个数都印，避免读者把基准搞混。
     # 教科书公式 P·M/(M+P−1) 是 compute-bound 口径（计算不会被重读）；
-    # 我们多数时候是 memory-bound，权重会被重读 M 次，所以要用字节口径：
-    #   P·M·(w+k) / ((M+P−1)·(M·w+k))     ← M 大时会 < 1，即比单卡还慢
+    # 我们多数时候是 memory-bound，权重会被重读 M 次，所以要用字节口径；M 大时 < 1。
     if pp == 1:
         pp_speedup = 1.0
     elif bound == "compute":
@@ -423,7 +425,8 @@ def format_report(r):
         lines.append(f"PP: 模型按 pp={r['pp']} 切成 {r['pp']} 段"
                      f"（每段约 {m['layers'] / r['pp']:.1f} 层），"
                      f"{r['micro_batch']} 个微批 → 气泡占比 {r['bubble_frac'] * 100:.1f}%；"
-                     f"相对同卡只做 TP 的有效吞吐 {r['pp_speedup']:.2f}×{warn}")
+                     f"相对单卡（1 GPU）的有效吞吐 {r['pp_speedup']:.2f}×"
+                     f"（= 同卡纯 TP 的 {r['pp_speedup'] / r['pp']:.2f}×）{warn}")
         if r["pp_speedup"] < 1.0:
             lines.append(f"⚠️  微批开到 {r['micro_batch']} 个，每个微批都要把本段权重**再读一遍** → "
                          f"这套 PP 配置比单卡还慢（{r['pp_speedup']:.2f}×）。"

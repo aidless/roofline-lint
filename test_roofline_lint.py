@@ -313,6 +313,22 @@ class TestPipelineParallel(unittest.TestCase):
         self.assertLess(r["pp_speedup"], 1.0)
         self.assertAlmostEqual(r["pp_speedup"], 0.1918, delta=2e-3)
 
+    def test_pp_speedup_is_normalised_to_one_card_not_to_same_card_tp(self):
+        """pp_speedup 打印时标的是「相对单卡」：它必须等于 tok_pp / tok_single_card，
+        除以 pp 才等于同卡纯 TP 的倍数。报告曾把它标成「相对同卡只做 TP」，
+        那会把 PP 的效果高估 pp 倍（pp=2 时 0.24× 实际是 0.12×）。"""
+        m = model("qwen3-4b")
+        for pp, mb in ((2, 1), (2, 2), (4, 1)):
+            r = R.analyze(m, hw("a100-40g"), 2.0, 2.0, 4096, 8, pp=pp, micro_batch=mb)
+            single = R.analyze(m, hw("a100-40g"), 2.0, 2.0, 4096, 8)
+            same_tp = R.analyze(m, hw("a100-40g"), 2.0, 2.0, 4096, 8, tp=pp)
+            self.assertAlmostEqual(
+                r["pp_speedup"], r["tok_per_s"] / single["tok_per_s"], delta=1e-9
+            )
+            self.assertAlmostEqual(
+                r["pp_speedup"] / pp, r["tok_per_s"] / same_tp["tok_per_s"], delta=1e-9
+            )
+
     def test_pp_one_microbatch_gives_no_gain(self):
         m = model("qwen3-4b")
         r = R.analyze(m, hw("a100-40g"), 2.0, 2.0, 4096, 8, pp=4, micro_batch=1)

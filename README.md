@@ -222,7 +222,7 @@ $ python3 roofline_lint.py --model llama-3-70b --gpu a100-80g --batch 8 --tp 2
 
 # pp=2 with 8 micro-batches: exactly the same 2 GPUs
 $ python3 roofline_lint.py --model llama-3-70b --gpu a100-80g --batch 8 --pp 2 --micro-batch 8
-PP: 模型按 pp=2 切成 2 段（每段约 40.0 层），8 个微批 → 气泡占比 11.1%；相对同卡只做 TP 的有效吞吐 0.24×
+PP: 模型按 pp=2 切成 2 段（每段约 40.0 层），8 个微批 → 气泡占比 11.1%；相对单卡（1 GPU）的有效吞吐 0.24×（= 同卡纯 TP 的 0.12×）
 ⚠️  微批开到 8 个，每个微批都要把本段权重**再读一遍** → 这套 PP 配置比单卡还慢（0.24×）。
 纸面流水线排空 ≈ 314.4 ms（每段 34.93 ms × 9 步；每 token 39.30 ms，聚合 ≈ 25 tok/s）
 ```
@@ -236,19 +236,20 @@ falls.
 Shrink the micro-batch count and the penalty shrinks with it — but it never turns into a speedup:
 
 ```bash
-# M=1: exactly throughput-neutral (1.00×). Each GPU reads its own half of the weights once,
-# so the total weight traffic per step equals the single-card case. Bubble 50.0%.
+# M=1: throughput-neutral against ONE card (1.00×), i.e. 0.50× of doing TP on the same two
+# GPUs — each GPU reads its own half of the weights once, so the per-step traffic across both
+# GPUs equals the single-card case, and the pipeline only fills one micro-batch at a time. Bubble 50.0%.
 $ python3 roofline_lint.py --model llama-3-70b --gpu a100-80g --batch 32 --pp 2 --micro-batch 1
-PP: 模型按 pp=2 切成 2 段（每段约 40.0 层），1 个微批 → 气泡占比 50.0%；相对同卡只做 TP 的有效吞吐 1.00×
+PP: 模型按 pp=2 切成 2 段（每段约 40.0 层），1 个微批 → 气泡占比 50.0%；相对单卡（1 GPU）的有效吞吐 1.00×（= 同卡纯 TP 的 0.50×）
 
 # M=2: still below 1.0 for a 70B model — weights dominate the read, so re-reading them hurts
 $ python3 roofline_lint.py --model llama-3-70b --gpu a100-80g --batch 32 --pp 2 --micro-batch 2
-PP: … 2 个微批 → 气泡占比 33.3%；相对同卡只做 TP 的有效吞吐 0.75×
+PP: … 2 个微批 → 气泡占比 33.3%；相对单卡（1 GPU）的有效吞吐 0.75×（= 同卡纯 TP 的 0.38×）
 
 # The one case where PP is a net win: when KV reads dominate weights (small model, long
 # context, big batch). qwen3-4b at B=32: KV is 19.3 GB/step vs 8.0 GB of weights.
 $ python3 roofline_lint.py --model qwen3-4b --gpu a100-80g --batch 32 --pp 2 --micro-batch 2
-PP: … 气泡占比 33.3%；相对同卡只做 TP 的有效吞吐 1.03×
+PP: … 气泡占比 33.3%；相对单卡（1 GPU）的有效吞吐 1.03×（= 同卡纯 TP 的 0.52×）
 ```
 
 So the rule the tool encodes: **PP for capacity, TP for throughput.** PP with M=1 costs you
